@@ -5042,7 +5042,7 @@ InfoTab:Paragraph({
 
 InfoTab:Paragraph({
 	Title = "How it works (Autofarm)",
-	Desc = "casts from a cached shore spot, releases inside PerfectCast's x1.25 band, then rebuilds the fight from the hooked payload and sends a replay-verified winning press plan. The catch is real, the minigame is skipped. Extras: HUD, rare alarms, webhook, rarity lock, Wren daily claim, event radar and mythic hot-spot travel.",
+	Desc = "casts from a cached shore spot, releases inside PerfectCast's x1.25 band, then rebuilds the fight from the hooked payload and sends a replay-verified winning press plan. The catch is real, the minigame is skipped.",
 })
 
 InfoTab:Paragraph({
