@@ -83,9 +83,6 @@ end)
 local FishingConfigInstance = Shared:FindFirstChild("FishingConfig")
 local FishingConfig = FishingConfigInstance and requireModule(FishingConfigInstance) or nil
 
--- Crescent / CrescentPlan map a world position to the current named area
--- ("marsh", "creek", "ice", ...). Water parts in the map carry the same Area
--- attribute, which lets us ignore neighbouring water while fishing.
 local Crescent = nil
 pcall(function()
 	Crescent = requireModule(Shared:WaitForChild("Crescent"))
@@ -101,14 +98,7 @@ end)
 
 local HttpService = game:GetService("HttpService")
 
--- The autofarm no longer drives FishingClient's press()/release() closures.
--- It talks to FishingRemote directly (charge -> cast -> hook -> landed -> done),
--- which is both faster and immune to the client state machine wedging.
 
--- Water in this game is made of parts, not terrain. Surface parts carry a
--- "Water" attribute (marsh/bay/sea/...) or use the Water material. NextWater is
--- only set for some areas (it is nil in the marsh), so we fall back to a local
--- part scan and a downward raycast to find the actual waterline.
 local function isWaterSurfacePart(part)
 	if not part or not part:IsA("BasePart") then
 		return false
@@ -179,10 +169,7 @@ local function partArea(part)
 	return nil
 end
 
--- Deterministic version of the game's own EventLook waterPoints(): collect the
--- water parts in the current area, clamp the player into each footprint, then
--- raycast down onto the real waterline. This is what makes the marsh work even
--- though NextWater is not set there.
+
 local function findWaterSurface()
 	local c = LocalPlayer.Character
 	local hrp = c and c:FindFirstChild("HumanoidRootPart")
@@ -315,8 +302,6 @@ local function findWaterSurface()
 		local cand = candidates[i]
 		local cf, half = cand.cf, cand.half
 		local cx = cf.Position
-		-- Nearest point, then a few points pulled toward the part centre so a
-		-- stall or rock covering the edge does not hide the water behind it.
 		local blends = { 0, 0.3, 0.65 }
 		for _, b in ipairs(blends) do
 			local ox = cand.nx * (1 - b)
@@ -347,10 +332,7 @@ local function findWaterSurface()
 	return nil, nil
 end
 
--- Finds water the game will actually accept a cast into: within cast reach,
--- not hidden under a bridge/boardwalk, and with a clear line from the player.
--- This is the piece that makes the marsh bridge bank behave like every other
--- area instead of rejecting every cast and then warping the player.
+
 local function findCastableWater(kind, radii)
 	local c = LocalPlayer.Character
 	local hrp = c and c:FindFirstChild("HumanoidRootPart")
@@ -373,10 +355,7 @@ local function findCastableWater(kind, radii)
 		if not (h and isWaterSurfacePart(h.Instance) and h.Normal.Y > 0.9) then
 			return nil
 		end
-		-- A quest can ask for a specific water ("bay", "lagoon", ...). Water
-		-- parts carry that name in their Water attribute; CrescentPlan spots do
-		-- not always line up with it, and their area fallback can point at a
-		-- completely different lake (that is why bay quests fished the lagoon).
+
 		if wantKind then
 			local w = h.Instance:GetAttribute("Water")
 			local matches = (type(w) == "string" and string.lower(w) == wantKind)
@@ -386,9 +365,7 @@ local function findCastableWater(kind, radii)
 			end
 		end
 		local pt = h.Position
-		-- Water directly under a bridge/dock/boardwalk is not castable: the
-		-- lure hits the deck. Look up from the waterline so fully transparent
-		-- but solid decks are caught too.
+
 		local up = RaycastParams.new()
 		up.FilterType = Enum.RaycastFilterType.Exclude
 		up.FilterDescendantsInstances = { c }
@@ -401,7 +378,7 @@ local function findCastableWater(kind, radii)
 		if over and over.Instance.CanCollide then
 			return nil
 		end
-		-- Clear line from the chest to the water surface.
+
 		local from = origin + Vector3.new(0, 1.5, 0)
 		local to = Vector3.new(pt.X, pt.Y + 0.25, pt.Z)
 		local dir = to - from
@@ -462,7 +439,7 @@ local function waterSpotFor(waterId, area)
 			end
 		end
 	end
-	-- Fallback: any named spot in the same area.
+
 	if type(area) == "string" and area ~= "" then
 		for _, spot in ipairs(CrescentPlan.spots) do
 			if type(spot) == "table" and spot.area == area then
@@ -476,11 +453,7 @@ local function waterSpotFor(waterId, area)
 	return nil
 end
 
--- FishingClient's live onServer closure carries the client fight state
--- (state, fight object, tension, mouse-held, progress, fray, stand, fight clock,
--- presses table, canLose right before ReelState).
--- Upvalue indices shifted in updates (e.g. canLose moved from 29 to 30), so we
--- locate canLose dynamically relative to ReelState rather than hardcoding 29.
+
 local function isFishingClientServerFn(fn, ups)
 	if type(fn) ~= "function" or type(ups) ~= "table" or #ups < 30 then
 		return false
@@ -534,7 +507,6 @@ local function disableClientCanLose(serverFn, ups)
 		ups = fetched
 	end
 
-	-- Locate ReelState in onServer's upvalues; canLose (u154) is immediately before it.
 	for i = 2, #ups do
 		local v = ups[i]
 		if v == ReelState or (type(v) == "table" and rawget(v, "phase") ~= nil and rawget(v, "canLose") ~= nil) then
@@ -578,8 +550,7 @@ local FlySpeedSlider = nil
 local NoclipToggle = nil
 local Disable3DToggle = nil
 
--- TalkUI / CatchCard are the same module instances FishingClient requires,
--- so their controls work without touching the client's closures at all.
+
 local TalkUIMod = nil
 pcall(function()
 	TalkUIMod = require(LocalPlayer.PlayerScripts.Client:WaitForChild("TalkUI"))
@@ -602,7 +573,7 @@ local function actionName()
 end
 
 -- The server drives Action for the whole fishing cycle:
--- cast -> wait -> bite -> reel -> hold. That is the only state we need.
+-- cast -> wait -> bite -> reel -> hold.
 local function fishingState(): string
 	return actionName()
 end
@@ -641,10 +612,7 @@ local function setStatus(text)
 	end
 end
 
--- Remote functions can stall (a dialogue waiting on the server, a sell that
--- lands outside its ring). A stalled InvokeServer blocks this whole thread, so
--- every game call that is not guaranteed to return is wrapped: the call runs
--- in its own thread and we walk away after `secs` instead of freezing the farm.
+
 local function invokeTimed(fn, secs)
 	local box = { done = false, ok = false, value = nil }
 	task.spawn(function()
@@ -723,9 +691,6 @@ local function teleportToWater()
 	end
 
 	local water = nil
-	-- If the active quest names a specific water ("bay", "lagoon", ...), fish
-	-- actual water parts with that name. CrescentPlan spots are only a fallback:
-	-- their area filter can return a spot in a different lake entirely.
 	local target = STATE.questTarget
 	if type(target) == "table" and type(target.water) == "string" and not STATE.useOpenWater then
 		water = findCastableWater(target.water, { 6, 8, 10, 12, 14, 18, 24, 32, 45, 60 })
@@ -759,7 +724,6 @@ local function teleportToWater()
 		return false
 	end
 
-	-- Resolve actual water surface Y near the target point so we never stand below it.
 	do
 		local ray = RaycastParams.new()
 		ray.FilterType = Enum.RaycastFilterType.Exclude
@@ -788,15 +752,12 @@ local function teleportToWater()
 		end
 	end
 
-	-- Remember the exact waterline for the aim override. Cast direction then
-	-- ignores the mouse cursor entirely.
+
 	STATE.aimTarget = water
 
 	local flat = Vector3.new(water.X - root.Position.X, 0, water.Z - root.Position.Z)
 	local dist = flat.Magnitude
 
-	-- If we are already near the water there is no need to move at all.
-	-- The aim override is what points the cast at water.
 	local hum = c and c:FindFirstChildOfClass("Humanoid")
 	local floorMat = hum and hum.FloorMaterial
 	local humanoidState = hum and hum:GetState()
@@ -806,17 +767,16 @@ local function teleportToWater()
 		or humanoidState == Enum.HumanoidStateType.PlatformStanding
 		or humanoidState == Enum.HumanoidStateType.GettingUp
 
-	-- Old, known-good behavior: stay put when already close. After a rejected
-	-- cast, forceMove skips this once so we step back onto a dry shore.
+
 	if dist < 10 and not STATE.forceMove then
 		return true
 	end
-	-- Never warp a ragdolled, swimming or falling character.
+	-- Never warp a ragdolled, swimming or falling character
 	if ragdolled or floorMat == Enum.Material.Air or floorMat == Enum.Material.Water then
 		STATE.forceMove = false
 		return true
 	end
-	-- Prevent teleport spam loops (can cause ragdoll/fall oscillation).
+	-- Prevent teleport spam loops (can cause ragdoll/fall oscillation)
 	local now = os.clock()
 	if STATE.lastWaterTeleportAt and (now - STATE.lastWaterTeleportAt) < 1.5 then
 		STATE.forceMove = false
@@ -836,9 +796,7 @@ local function teleportToWater()
 	params.FilterDescendantsInstances = { c }
 	params.IgnoreWater = false
 
-	-- Look for a dry spot on the player's side of the water, trying a few
-	-- distances and angles so a rock or stall does not block the only option.
-	-- Prefer stable shore (not right on the water edge) to avoid sliding/ragdoll loops.
+
 	local best = nil
 	local function consider(sx, sz, back)
 		-- Keep warps sane: no cross-map jumps, but allow the normal "walk up
@@ -868,7 +826,7 @@ local function teleportToWater()
 					hit = h
 					break
 				end
-				-- High up-facing surface (likely roof/overhang above water) — skip it.
+
 			end
 			local ex = rp.FilterDescendantsInstances
 			ex[#ex + 1] = h.Instance
@@ -880,7 +838,7 @@ local function teleportToWater()
 		end
 		-- Decorative props look like ground to a downward ray but the character
 		-- falls straight through them (the marsh Shrub did exactly that and
-		-- ragdolled the player). Only real ground is a valid landing spot.
+		-- ragdolled the player). Only real ground is a valid landing spot
 		local nm = string.lower(hit.Instance.Name)
 		for _, bad in ipairs({
 			"shrub", "bush", "tree", "cattail", "cypress", "plant", "flower",
@@ -895,7 +853,7 @@ local function teleportToWater()
 		if hit.Position.Y < water.Y + 0.05 then
 			return
 		end
-		-- Sanity check: if the topmost real surface at this XZ is water, this point is in the lake.
+
 		do
 			local sy = water.Y + 60
 			local rp2 = RaycastParams.new()
@@ -908,7 +866,7 @@ local function teleportToWater()
 				if isWaterSurfacePart(top.Instance) then
 					return
 				end
-				-- If we hit a visible solid ground, it's fine.
+				-- If we hit a visible solid ground, it's fine
 				if top.Instance.Transparency <= 0.5 and top.Instance.CanCollide then
 					break
 				end
@@ -918,11 +876,9 @@ local function teleportToWater()
 				sy = top.Position.Y - 0.5
 			end
 		end
-		-- Avoid placing on the exact water-edge lip where character slides in.
+
 		local standY = math.max(hit.Position.Y + 3.2, water.Y + 3.2)
-		-- Reject decks/bridges/docks built over water: the top looks dry but
-		-- stepping off drops straight into the lake. If water is just below the
-		-- candidate surface, it is not a real bank.
+
 		do
 			local rp3 = RaycastParams.new()
 			rp3.FilterType = params.FilterType
@@ -939,7 +895,7 @@ local function teleportToWater()
 				return
 			end
 		end
-		-- Score: prefer 6-9 studs back, above-water ground, and not too far.
+		-- Score: prefer 6-9 studs back, above-water ground, and not too far
 		local backPenalty = math.abs(back - 7)
 		local heightBonus = math.clamp(hit.Position.Y - water.Y, -1, 6)
 		local score = backPenalty - (heightBonus * 0.4)
@@ -976,7 +932,7 @@ local function teleportToWater()
 			root.AssemblyAngularVelocity = Vector3.zero
 		end)
 		-- Never let the cast code run while the character is still falling.
-		-- If the spot was not really solid, go back and just aim from there.
+		-- If the spot was not really solid, go back and just aim from there
 		local grounded = false
 		for _ = 1, 12 do
 			if not hum then
@@ -1002,7 +958,7 @@ local function teleportToWater()
 				root.AssemblyLinearVelocity = Vector3.zero
 				root.AssemblyAngularVelocity = Vector3.zero
 			end)
-			-- Don't keep trying this bad spot.
+			-- don't keep trying this bad spot
 			STATE.lastWaterTeleportAt = os.clock() + 5
 			return true
 		end
@@ -1010,7 +966,6 @@ local function teleportToWater()
 		return true
 	end
 
-	-- No clean shore spot found: stay put and just aim at the water.
 	return true
 end
 
@@ -1036,8 +991,7 @@ local function anyTalkOpen()
 	return false
 end
 
--- Closes the catch card and any open TalkUI prompt. The card's own close
--- callback can send a second "done"; the server treats that as a no-op.
+-- Closes the catch card and any open TalkUI prompt
 local function closeCatchPrompt()
 	local card = catchCard()
 	if card and type(card.hide) == "function" then
@@ -1252,8 +1206,7 @@ local function recoverCharacter()
 		c:SetAttribute("InMenu", false)
 		c:SetAttribute("Action", "")
 	end)
-	-- A ragdoll/fall can still be running when the toggle is switched off.
-	-- Wait for the landing, then force the humanoid back into a movable state.
+
 	task.spawn(function()
 		for _ = 1, 25 do
 			if not hum.Parent then
@@ -1408,7 +1361,7 @@ local function setAntiLag(enabled)
 	end
 end
 
--- Exposed for live testing; harmless to leave in.
+-- Exposed for live testing, harmless to leave in
 STATE.setAntiLag = setAntiLag
 
 local function setJesus(enabled)
