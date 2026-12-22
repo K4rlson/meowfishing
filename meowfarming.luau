@@ -5078,7 +5078,7 @@ InfoTab:Paragraph({
 
 InfoTab:Paragraph({
 	Title = "Discord",
-	Desc = "maybe, idk tbh.",
+	Desc = "https://discord.gg/THEdKbt9Ka",
 })
 
 do
