@@ -473,7 +473,10 @@ local function isFishingClientServerFn(fn, ups)
 end
 
 local function liveServerClosure()
-	local ok, connections = pcall(getconnections, FishingRemote.OnClientEvent)
+	local ok, connections = false, nil
+	if type(getconnections) == "function" then
+		ok, connections = pcall(getconnections, FishingRemote.OnClientEvent)
+	end
 	if ok and type(connections) == "table" then
 		for _, connection in ipairs(connections) do
 			if connection.Enabled and type(connection.Function) == "function" then
@@ -485,10 +488,34 @@ local function liveServerClosure()
 		end
 	end
 
-	for _, fn in ipairs(filtergc("function", { Name = "onServer" }, false) or {}) do
-		local okUps, ups = pcall(debug.getupvalues, fn)
-		if okUps and isFishingClientServerFn(fn, ups) and #ups >= 40 then
-			return fn, ups
+	-- Some executors ship getconnections without filtergc. filtergc is optional
+	-- here: never call it blind.
+	if type(filtergc) == "function" then
+		local okFg, matches = pcall(filtergc, "function", { Name = "onServer" }, false)
+		for _, fn in ipairs((okFg and type(matches) == "table") and matches or {}) do
+			local okUps, ups = pcall(debug.getupvalues, fn)
+			if okUps and isFishingClientServerFn(fn, ups) and #ups >= 40 then
+				return fn, ups
+			end
+		end
+	end
+
+	-- Last resort for executors without either: walk the heap for the onServer
+	-- closure and pick the 40+ upvalue FishingClient one.
+	if type(getgc) == "function" then
+		local okGc, gc = pcall(getgc, false)
+		if okGc and type(gc) == "table" then
+			for _, obj in ipairs(gc) do
+				if type(obj) == "function" then
+					local okN, name = pcall(debug.info, obj, "n")
+					if okN and name == "onServer" then
+						local okUps, ups = pcall(debug.getupvalues, obj)
+						if okUps and isFishingClientServerFn(obj, ups) and #ups >= 40 then
+							return obj, ups
+						end
+					end
+				end
+			end
 		end
 	end
 
@@ -4222,7 +4249,7 @@ local function castOnce()
 	FishingRemote:FireServer("cast", water)
 	STATE.casts = STATE.casts + 1
 
-	local deadline = os.clock() + 1.1
+	local deadline = os.clock() + 2.0
 	local started = false
 	while os.clock() < deadline do
 		local a = actionName()
@@ -4265,7 +4292,7 @@ local function waitForBite(timeout)
 		end
 	end)
 
-	local deadline = os.clock() + (tonumber(timeout) or 12)
+	local deadline = os.clock() + (tonumber(timeout) or 14)
 	local ok = false
 	while os.clock() < deadline do
 		if seen or actionName() == "bite" then
@@ -4405,7 +4432,7 @@ local function hookAndWin()
 	FishingRemote:FireServer("hook")
 
 	local retried = false
-	local deadline = os.clock() + 0.9
+	local deadline = os.clock() + 1.5
 	while fishingActive() and os.clock() < deadline and not STATE._hooked do
 		if not retried and (os.clock() - STATE.hookFiredAt) >= 0.45 and actionName() == "bite" then
 			retried = true
@@ -4464,6 +4491,13 @@ local function hookAndWin()
 			finishCatch()
 			return true
 		end
+		-- Pin the client flag the whole fight: an executor whose getupvalue was
+		-- refused left it untouched, and the local listener can still flip it.
+		if ReelState.canLose ~= false then
+			pcall(function()
+				ReelState.canLose = false
+			end)
+		end
 		task.wait(0.01)
 	end
 	if not fishingActive() then
@@ -4476,11 +4510,26 @@ local function hookAndWin()
 	task.wait(0.02)
 	FishingRemote:FireServer("landed", presses, tWin)
 
-	local waitUntil = os.clock() + 1.25
+	-- The server only accepts "landed" once its own wall clock has passed tWin.
+	-- On a laggy link the claim lands early and is dropped without a reply, so
+	-- resend it while the fight is still live until "caught" comes back.
+	local waitUntil = os.clock() + 1.6
+	local nextRetry = os.clock() + 0.45
 	while os.clock() < waitUntil do
 		if STATE._caught and STATE._caughtAt >= landedAt then
 			finishCatch()
 			return true
+		end
+		if os.clock() >= nextRetry then
+			nextRetry = os.clock() + 0.45
+			local a = actionName()
+			if a == "reel" then
+				FishingRemote:FireServer("reel", 1, 0.5, false, false, false)
+				task.wait(0.02)
+				FishingRemote:FireServer("landed", presses, tWin)
+			elseif a == "" or a == "lost" or a == "escaped" then
+				break
+			end
 		end
 		task.wait(0.02)
 	end
@@ -4562,7 +4611,7 @@ local function fishingCycle()
 
 	STATE.dbg = "bite"
 	setStatus("Waiting for bite...")
-	if not waitForBite(12) then
+	if not waitForBite(14) then
 		STATE.dbg = "bite:fail"
 		softReset()
 		task.wait(0.6)
