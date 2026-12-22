@@ -4095,17 +4095,23 @@ do
 	end)
 end
 
--- Wait inside the PerfectCast judge band (period 1.3s, band 8%, grace 25ms).
--- The server grades the charge from packet timing and stores it as CastLuck,
--- so releasing here is what keeps the x1.25 luck multiplier.
+-- Wait near the center of the PerfectCast judge band (peak at PERIOD/2 = 0.65s,
+-- band [0.573s, 0.727s]) instead of exiting on the earliest boundary so packet
+-- timing jitter between "charge" and "cast" stays inside the x1.25 window.
 local function chargeToPerfect()
 	if type(PerfectCast.judge) == "function" and (type(PerfectCast.on) ~= "function" or PerfectCast.on()) then
+		local cfg = type(PerfectCast.CONFIG) == "table" and PerfectCast.CONFIG or nil
+		local period = (cfg and tonumber(cfg.PERIOD)) or 1.3
+		local grace = (cfg and tonumber(cfg.GRACE)) or 0.025
+		local targetPhaseTime = period * 0.5 + math.min(0.015, grace * 0.6)
 		local t0 = os.clock()
 		while os.clock() - t0 < 2.2 do
 			local elapsed = os.clock() - t0
-			local ok, judged = pcall(PerfectCast.judge, elapsed)
-			if ok and judged == true then
-				return elapsed
+			if (elapsed % period) >= targetPhaseTime then
+				local ok, judged = pcall(PerfectCast.judge, elapsed)
+				if ok and judged == true then
+					return elapsed
+				end
 			end
 			task.wait(0.005)
 		end
@@ -4379,11 +4385,36 @@ local function hookAndWin()
 	STATE.hooked = STATE.hooked + 1
 	STATE._hooked = nil
 	STATE._caught = nil
+
+	-- Wait past the server's initial bite-reaction window before firing "hook";
+	-- firing within a few milliseconds of Action=="bite" is silently ignored.
+	local delayUntil = os.clock() + 0.18
+	while fishingActive() and os.clock() < delayUntil do
+		if actionName() ~= "bite" then
+			STATE.dbg = "hook:lostBite"
+			return false
+		end
+		task.wait(0.02)
+	end
+	if not fishingActive() or actionName() ~= "bite" then
+		STATE.dbg = "hook:lostBite"
+		return false
+	end
+
 	STATE.hookFiredAt = os.clock()
 	FishingRemote:FireServer("hook")
 
+	local retried = false
 	local deadline = os.clock() + 0.9
-	while os.clock() < deadline and not STATE._hooked do
+	while fishingActive() and os.clock() < deadline and not STATE._hooked do
+		if not retried and (os.clock() - STATE.hookFiredAt) >= 0.45 and actionName() == "bite" then
+			retried = true
+			STATE.hookFiredAt = os.clock()
+			FishingRemote:FireServer("hook")
+			deadline = math.max(deadline, os.clock() + 0.7)
+		elseif actionName() == "" then
+			break
+		end
 		task.wait(0.02)
 	end
 	local payload = STATE._hooked
